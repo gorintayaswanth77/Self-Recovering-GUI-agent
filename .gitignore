@@ -1,0 +1,22 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Run logs, screenshots, tests, and debug output
+runs/
+*.log
+debug.log
+test_recovery.py
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
