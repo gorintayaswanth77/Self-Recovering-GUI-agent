@@ -1,47 +1,122 @@
-# Fara-Restore GUI Agent
+# RE:RE:RE — Self-Recovering Browser Agent & Chat Interface
 
-A screenshot-driven browser automation agent using `fara1.5-9b` served locally via LM Studio (`http://127.0.0.1:1234/v1`) and Playwright Chrome/Chromium, paired with **Fara-Restore** — a lightweight, rule-based failure monitoring and recovery layer.
+A local-first browser automation agent (`Fara1.5-9B` served via LM Studio + Playwright) paired with **Fara-Restore** failure recovery (`RETRY`, `REPLAN`, `RESTART`, `STOP`) and a sketch-inspired chat interface.
 
 ## Project Structure
 
-- `agent.py` — Main observation-action loop, Playwright browser execution, pre-action validation hooks, lightweight DOM feedback collection, JSONL/JSON logging, and CLI entrypoint.
-- `recovery.py` — Fara-Restore failure detection (`Monitor`), failure-aware recovery decisions & verification (`Controller`), bounded control transition tracking (`InteractionLedger`), and prompt recovery helpers.
-- `system_prompt.txt` — Fara `computer_use` system prompt and action schema.
-- `test_recovery.py` — Unit and headless Chromium tests for recovery, click-target awareness, state tracking, and termination checks.
+```text
+gui-agent/
+├── app/
+│   ├── __init__.py
+│   ├── main.py                      # CLI entrypoint (`python -m app.main`)
+│   ├── config.py                    # Runtime constants, server/CORS config, recovery config
+│   │
+│   ├── agent/
+│   │   ├── orchestrator.py          # Screenshot -> VLM -> action -> recovery execution loop
+│   │   ├── model.py                 # LM Studio VLM client, fallbacks, tool-call parsing
+│   │   ├── actions.py               # Playwright GUI actions, chaining, UI question callback
+│   │   ├── browser.py               # Navigation tracking, settling waits, XHR health, recovery
+│   │   ├── screenshots.py           # Viewport capture, JPEG resizing, thumbnails, pixel diff
+│   │   ├── observations.py          # DOM focus/scroll/control inspection and user feedback
+│   │   └── prompts.py               # Message trimming, cloning, REPLAN/RESTART builders
+│   │
+│   ├── recovery/
+│   │   ├── monitor.py               # Pre-action validation and post-step failure detection
+│   │   ├── diagnoser.py             # Failure category and context classification
+│   │   ├── controller.py             # Fixed/adaptive recovery strategy selection & escalation
+│   │   ├── verification.py          # Pending-recovery and termination-readiness verification
+│   │   └── interaction_ledger.py    # Persistent control transition state across turns
+│   │
+│   ├── evaluation/
+│   │   ├── fault_injection.py       # Deterministic fault injection for experiments
+│   │   ├── metrics.py               # Step/run profiling accumulators and injected-fault logs
+│   │   └── results.py               # Run files (`runs/`), screenshot saving, secret redaction
+│   │
+│   └── interfaces/
+│       ├── cli.py                   # CLI parser (`--mode`, `--max-steps`, `--inject-fault`)
+│       └── server.py                # Localhost-only FastAPI backend for the RE:RE:RE chat UI
+│
+├── frontend/                        # React + Vite + Tailwind CSS + Lucide chat interface
+├── prompts/
+│   └── system_prompt.txt            # System prompt for the browser agent
+├── tests/
+│   ├── test_recovery.py             # Core recovery, orchestrator, and headless Chromium tests
+│   └── test_server.py               # FastAPI server, hooks, and redaction tests
+├── runs/                            # Persisted local run JSON files & step screenshots
+├── agent.py                         # Compatibility CLI entrypoint & module facade
+├── recovery.py                      # Compatibility re-export shim
+└── requirements.txt
+```
 
 ## Setup
 
-1. Create and activate a Python virtual environment, then install dependencies:
-
-   ```bash
-   python -m venv .venv
-   # Windows PowerShell:
-   .venv\Scripts\Activate.ps1
-   pip install -r requirements.txt
-   playwright install chromium
-   ```
-
-2. Start LM Studio's local OpenAI-compatible server at `http://127.0.0.1:1234/v1` with `fara1.5-9b` loaded.
-
-## Usage
+### 1. Python Backend
 
 ```bash
-python agent.py --mode full --max-steps 50 "Open https://books.toscrape.com/ and find the cheapest book."
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+playwright install chromium
 ```
 
-### CLI Options
+Start LM Studio on `http://127.0.0.1:1234/v1` with the `fara1.5-9b` model loaded.
 
-- `--mode`: Recovery mode (`none`, `retry`, `full`; default: `full`)
-  - `none`: Baseline agent with no monitoring or recovery.
-  - `retry`: Monitor + Level 1 hints only.
-  - `full`: Full failure-aware escalation (`RETRY` -> `REPLAN` -> `RESTART` -> `STOP`).
-- `--max-steps`: Maximum agent steps per run (default: `50`).
+### 2. Frontend
 
-Run artifacts (`steps.jsonl`, `result.json`, and step screenshots) are saved under `runs/<timestamp>/`.
+```bash
+cd frontend
+npm install
+```
+
+## Running the RE:RE:RE Chat Application
+
+### Single-command launcher (Recommended)
+
+Starts both the FastAPI backend (`http://127.0.0.1:8000`) and React + Vite frontend (`http://127.0.0.1:5173`), waits until both are ready, opens the browser, and shuts down both on `Ctrl+C`:
+
+```bash
+.venv\Scripts\python.exe run_ui.py
+```
+
+### Two-terminal manual launch (Preserved)
+
+**Terminal 1 — FastAPI backend (`http://127.0.0.1:8000`):**
+
+```bash
+.venv\Scripts\python.exe -m app.interfaces.server
+```
+
+**Terminal 2 — React + Vite UI (`http://127.0.0.1:5173`):**
+
+```bash
+cd frontend
+npm run dev
+```
+
+Open `http://127.0.0.1:5173` in your browser.
+
+## CLI Usage (Preserved)
+
+```bash
+python agent.py --mode full --max-steps 50 "Go to books.toscrape.com and find the cheapest 5-star book in Mystery."
+```
+
+Options:
+- `--mode {none,fixed,full}` (default: `full`)
+- `--max-steps N` (default: `50`)
+- `--inject-fault JSON` (optional test-only fault injection config)
 
 ## Testing
 
+Backend & recovery test suite:
+
 ```bash
-python -m py_compile agent.py recovery.py test_recovery.py
-python -m unittest -v test_recovery.py
+.venv\Scripts\python.exe -m unittest -v
+```
+
+Frontend production build check:
+
+```bash
+cd frontend
+npm run build
 ```

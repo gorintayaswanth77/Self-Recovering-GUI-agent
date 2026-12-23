@@ -9,11 +9,15 @@ __pycache__/
 *$py.class
 .pytest_cache/
 
-# Run logs, screenshots, tests, and debug output
+# Run logs, screenshots, and debug output
 runs/
 *.log
 debug.log
-test_recovery.py
+ui_settings.json
+
+# Frontend dependencies & build
+frontend/node_modules/
+frontend/dist/
 
 # IDE / OS
 .vscode/
