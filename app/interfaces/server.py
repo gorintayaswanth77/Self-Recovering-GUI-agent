@@ -1,9 +1,11 @@
 """Localhost-only FastAPI server for the RE:RE:RE browser automation chat interface."""
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import threading
 import time
 import uuid
@@ -277,6 +279,75 @@ def _build_step_entry(run_id: str, run_dir: Path, record: dict) -> dict:
         "screenshot_url": f"/api/runs/{run_id}/screenshots/{chosen}" if chosen else None,
         "details": details,
     }
+
+
+def _force_remove_readonly(func, path, exc_info=None):
+    """Clear read-only attributes on Windows/OneDrive files and folders before retrying."""
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
+    func(path)
+
+
+def _clear_win_readonly(target: Path) -> None:
+    """Clear Windows READONLY file attribute without breaking directory handles."""
+    try:
+        os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            FILE_ATTRIBUTE_READONLY = 0x00000001
+            INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            attrs = k32.GetFileAttributesW(str(target))
+            if attrs != INVALID_FILE_ATTRIBUTES and (attrs & FILE_ATTRIBUTE_READONLY):
+                k32.SetFileAttributesW(str(target), attrs & ~FILE_ATTRIBUTE_READONLY)
+        except Exception:
+            pass
+
+
+def _remove_run_dir(run_dir: Path, attempts: int = 5) -> None:
+    """Remove a run directory reliably even with OneDrive ReparsePoint/read-only attributes."""
+    last_err: Exception | None = None
+    for idx in range(attempts):
+        if not run_dir.exists():
+            return
+        try:
+            for root, dirs, files in os.walk(run_dir, topdown=False, followlinks=False):
+                root_path = Path(root)
+                for fname in files:
+                    fpath = root_path / fname
+                    _clear_win_readonly(fpath)
+                    try:
+                        fpath.unlink()
+                    except FileNotFoundError:
+                        pass
+                for dname in dirs:
+                    dpath = root_path / dname
+                    _clear_win_readonly(dpath)
+                    try:
+                        dpath.rmdir()
+                    except FileNotFoundError:
+                        pass
+            _clear_win_readonly(run_dir)
+            try:
+                run_dir.rmdir()
+            except OSError:
+                if run_dir.exists():
+                    shutil.rmtree(run_dir, onerror=_force_remove_readonly)
+            if not run_dir.exists():
+                return
+        except FileNotFoundError:
+            return
+        except Exception as err:
+            last_err = err
+        time.sleep(0.06 * (idx + 1))
+    if run_dir.exists() and last_err is not None:
+        raise last_err
 
 
 def _default_title(task: str) -> str:
@@ -570,13 +641,17 @@ class RunManager:
         self.settings_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
         return data
 
-    def _safe_run_dir(self, run_id: str) -> Path:
+    def _validate_run_id_path(self, run_id: str) -> Path:
         if not _RUN_ID_RE.match(run_id):
             raise HTTPException(status_code=400, detail="Invalid run ID.")
         target = (self.runs_root / run_id).resolve()
         root = self.runs_root.resolve()
         if root not in target.parents:
             raise HTTPException(status_code=400, detail="Invalid run path.")
+        return target
+
+    def _safe_run_dir(self, run_id: str) -> Path:
+        target = self._validate_run_id_path(run_id)
         if not target.is_dir():
             raise HTTPException(status_code=404, detail="Run not found.")
         return target
@@ -724,7 +799,8 @@ class RunManager:
     def list_runs(self) -> list[dict]:
         self.runs_root.mkdir(parents=True, exist_ok=True)
         items_by_id: dict[str, dict] = {}
-        active_session = self.active
+        with self._lock:
+            active_session = self.active
 
         for entry in self.runs_root.iterdir():
             if not entry.is_dir():
@@ -827,18 +903,46 @@ class RunManager:
         return summary
 
     def delete_run(self, run_id: str) -> dict:
-        active = self.active
-        if active is not None and active.run_id == run_id and active.status in (
-            "running",
-            "waiting_for_approval",
-            "waiting_for_user",
-        ):
-            raise HTTPException(status_code=409, detail="Stop the running task before deleting it.")
-        run_dir = self._safe_run_dir(run_id)
-        shutil.rmtree(run_dir)
-        if active is not None and active.run_id == run_id:
-            self.active = None
-        return {"deleted": run_id}
+        worker_to_join: threading.Thread | None = None
+        with self._lock:
+            active = self.active
+            if active is not None and active.run_id == run_id and active.status in (
+                "running",
+                "waiting_for_approval",
+                "waiting_for_user",
+            ):
+                raise HTTPException(status_code=409, detail="Stop the running task before deleting it.")
+            if active is not None and active.run_id == run_id and self._worker is not None and self._worker.is_alive():
+                worker_to_join = self._worker
+
+        if worker_to_join is not None:
+            worker_to_join.join(timeout=2.5)
+
+        with self._lock:
+            active = self.active
+            if active is not None and active.run_id == run_id and active.status in (
+                "running",
+                "waiting_for_approval",
+                "waiting_for_user",
+            ):
+                raise HTTPException(status_code=409, detail="Stop the running task before deleting it.")
+            run_dir = self._validate_run_id_path(run_id)
+            if not run_dir.exists():
+                if active is not None and active.run_id == run_id:
+                    self.active = None
+                return {"deleted": run_id, "already_missing": True}
+            if not run_dir.is_dir():
+                raise HTTPException(status_code=404, detail="Run not found.")
+            try:
+                _remove_run_dir(run_dir)
+            except Exception as err:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Could not delete run directory ({err}). Close any file open in it and retry.",
+                ) from err
+            if active is not None and active.run_id == run_id:
+                self.active = None
+            return {"deleted": run_id}
 
 
 def check_model_connection(model_url: str) -> tuple[bool, str | None]:
@@ -860,6 +964,37 @@ def create_app(manager: RunManager | None = None, model_probe_fn=None) -> FastAP
     probe = model_probe_fn or check_model_connection
 
     api = FastAPI(title="RE:RE:RE Local Agent Server")
+    allowed_origins = set(FRONTEND_ORIGINS)
+
+    @api.middleware("http")
+    async def ensure_cors_on_all_responses(request, call_next):
+        origin = request.headers.get("origin")
+        if request.method == "OPTIONS" and origin in allowed_origins:
+            from fastapi.responses import Response
+
+            return Response(
+                status_code=200,
+                headers={
+                    "Access-Control-Allow-Origin": origin,
+                    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+                    "Access-Control-Allow-Headers": "Content-Type",
+                    "Vary": "Origin",
+                },
+            )
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            from fastapi.responses import JSONResponse
+
+            response = JSONResponse(
+                status_code=500,
+                content={"detail": f"Internal server error: {exc}"},
+            )
+        if origin in allowed_origins and "access-control-allow-origin" not in response.headers:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Vary"] = "Origin"
+        return response
+
     api.add_middleware(
         CORSMiddleware,
         allow_origins=list(FRONTEND_ORIGINS),

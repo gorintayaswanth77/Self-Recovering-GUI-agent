@@ -16,7 +16,7 @@ function formatShortTime(iso) {
 export function Sidebar({
   runs,
   activeRunId,
-  hasActiveTask,
+  deletingRunIds = [],
   mobileOpen,
   onCloseMobile,
   onNewTask,
@@ -112,10 +112,8 @@ export function Sidebar({
           runs.map((run) => {
             const isSelected = run.id === activeRunId;
             const isEditing = editingId === run.id;
-            const isRunningThis =
-              hasActiveTask &&
-              isSelected &&
-              ["running", "waiting_for_approval", "waiting_for_user"].includes(run.status);
+            const isDeleting = deletingRunIds.includes(run.id);
+            const isRunningThis = ["running", "waiting_for_approval", "waiting_for_user"].includes(run.status);
 
             return (
               <div
@@ -177,26 +175,33 @@ export function Sidebar({
                         </span>
                       </div>
                     </button>
-                    <div className="flex shrink-0 items-center gap-0.5 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
+                    <div className="flex shrink-0 items-center gap-0.5 opacity-80 sm:opacity-55 sm:group-hover:opacity-100 sm:focus-within:opacity-100">
                       <button
                         type="button"
+                        disabled={isDeleting}
                         onClick={(e) => startEditing(e, run)}
                         aria-label={`Rename ${run.title || "run"}`}
                         title="Rename run"
-                        className="rounded-md p-1 text-[#687163] hover:bg-[#F8F9F5] hover:text-[#293127]"
+                        className="cursor-pointer rounded-md p-1 text-[#687163] hover:bg-[#F8F9F5] hover:text-[#293127] disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
-                        disabled={isRunningThis}
+                        disabled={isRunningThis || isDeleting}
                         onClick={(e) => {
                           e.stopPropagation();
                           onDeleteRun(run.id);
                         }}
                         aria-label={`Delete ${run.title || "run"}`}
-                        title={isRunningThis ? "Stop task before deleting" : "Delete run"}
-                        className="rounded-md p-1 text-[#687163] hover:bg-[#FAECE7] hover:text-[#A34535] disabled:cursor-not-allowed disabled:opacity-40"
+                        title={
+                          isRunningThis
+                            ? "Stop task before deleting"
+                            : isDeleting
+                            ? "Deleting..."
+                            : "Delete run"
+                        }
+                        className="cursor-pointer rounded-md p-1 text-[#687163] hover:bg-[#FAECE7] hover:text-[#A34535] disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 import threading
@@ -73,6 +74,25 @@ class TestServerAndHooks(unittest.TestCase):
         reloaded = RunManager(runs_root=self.runs_dir, settings_path=self.settings_path).get_settings()
         self.assertEqual(reloaded["model_url"], "http://127.0.0.1:5555/v1")
         self.assertFalse(reloaded["recovery_enabled"])
+
+    def test_delete_idempotent_and_cors_present_on_errors(self):
+        # Deleting an already-removed run succeeds cleanly without 404/CORS error.
+        del_missing = self.client.delete(
+            "/api/runs/20261223-113729",
+            headers={"Origin": "http://127.0.0.1:5173"},
+        )
+        self.assertEqual(del_missing.status_code, 200)
+        self.assertEqual(del_missing.headers.get("access-control-allow-origin"), "http://127.0.0.1:5173")
+        self.assertTrue(del_missing.json().get("already_missing"))
+
+        # Even if an unexpected exception escapes, CORS headers are still attached for allowed origins.
+        with patch.object(self.manager, "delete_run", side_effect=RuntimeError("boom")):
+            err_resp = self.client.delete(
+                "/api/runs/20261223-113729",
+                headers={"Origin": "http://127.0.0.1:5173"},
+            )
+            self.assertEqual(err_resp.status_code, 500)
+            self.assertEqual(err_resp.headers.get("access-control-allow-origin"), "http://127.0.0.1:5173")
 
     def test_single_active_run_polling_recovery_and_screenshots(self):
         gate = threading.Event()
@@ -249,6 +269,35 @@ class TestServerAndHooks(unittest.TestCase):
         serialized = json.dumps(cleaned)
         self.assertNotIn("super_secret_pw", serialized)
         self.assertEqual(cleaned["action"]["text"], "[REDACTED]")
+
+    def test_delete_run_handles_readonly_files_and_folders(self):
+        ro_dir = self.runs_dir / "20261223-210000"
+        ro_dir.mkdir(parents=True)
+        ro_result = ro_dir / "result.json"
+        ro_img = ro_dir / "step_01.jpg"
+        ro_result.write_text(json.dumps({"status": "success", "task": "Read-only run", "total_steps": 1, "total_seconds": 1.0}), encoding="utf-8")
+        ro_img.write_bytes(b"\xff\xd8\xff\xe0jpg")
+        os.chmod(ro_result, stat.S_IREAD)
+        os.chmod(ro_img, stat.S_IREAD)
+        os.chmod(ro_dir, stat.S_IREAD)
+
+        try:
+            resp = self.client.delete("/api/runs/20261223-210000")
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.json(), {"deleted": "20261223-210000"})
+            self.assertFalse(ro_dir.exists())
+            self.assertEqual(self.client.get("/api/runs").json()["runs"], [])
+        finally:
+            if ro_dir.exists():
+                for p in ro_dir.rglob("*"):
+                    try:
+                        os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+                    except OSError:
+                        pass
+                try:
+                    os.chmod(ro_dir, stat.S_IWRITE | stat.S_IREAD)
+                except OSError:
+                    pass
 
 
 if __name__ == "__main__":

@@ -44,17 +44,34 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+  const [deletingRunIds, setDeletingRunIds] = useState([]);
 
   const threadEndRef = useRef(null);
+  const selectedRunIdRef = useRef(selectedRunId);
+  const deletedIdsRef = useRef(new Set());
+
+  useEffect(() => {
+    selectedRunIdRef.current = selectedRunId;
+  }, [selectedRunId]);
+
+  const syncRunsList = useCallback((nextRuns) => {
+    const serverIds = new Set(nextRuns.map((r) => r.id));
+    for (const oldId of Array.from(deletedIdsRef.current)) {
+      if (!serverIds.has(oldId)) {
+        deletedIdsRef.current.delete(oldId);
+      }
+    }
+    setRuns(nextRuns.filter((r) => !deletedIdsRef.current.has(r.id)));
+  }, []);
 
   const loadHealthAndConfig = useCallback(async () => {
     try {
       const [h, s, r] = await Promise.all([fetchHealth(), fetchSettings(), fetchRuns()]);
       setHealth({ ...h, checked: true });
       setSettings(s);
-      setRuns(r.runs || []);
+      syncRunsList(r.runs || []);
       setBannerError("");
-      if (h.active_run_id && !selectedRunId) {
+      if (h.active_run_id && !selectedRunIdRef.current) {
         setSelectedRunId(h.active_run_id);
       }
     } catch {
@@ -66,7 +83,7 @@ export default function App() {
         checked: true,
       }));
     }
-  }, [selectedRunId]);
+  }, [syncRunsList]);
 
   useEffect(() => {
     loadHealthAndConfig();
@@ -79,9 +96,15 @@ export default function App() {
     }
     try {
       const detail = await fetchRun(runId);
+      if (selectedRunIdRef.current !== runId || deletedIdsRef.current.has(runId)) {
+        return;
+      }
       setActiveRunDetail(detail);
       setBannerError("");
     } catch (err) {
+      if (selectedRunIdRef.current !== runId || deletedIdsRef.current.has(runId)) {
+        return;
+      }
       setBannerError(err.message || "Failed to load run details.");
     }
   }, []);
@@ -110,8 +133,8 @@ export default function App() {
     const timer = window.setInterval(async () => {
       try {
         const [detail, listResp] = await Promise.all([fetchRun(pollTarget), fetchRuns()]);
-        setRuns(listResp.runs || []);
-        if (selectedRunId === pollTarget) {
+        syncRunsList(listResp.runs || []);
+        if (selectedRunIdRef.current === pollTarget && !deletedIdsRef.current.has(pollTarget)) {
           setActiveRunDetail(detail);
         }
       } catch {
@@ -124,7 +147,7 @@ export default function App() {
     }, 900);
 
     return () => window.clearInterval(timer);
-  }, [selectedRunId, activeRunDetail?.status, runningId]);
+  }, [selectedRunId, activeRunDetail?.status, runningId, syncRunsList]);
 
   useEffect(() => {
     if (activeRunDetail && ACTIVE_STATUSES.has(activeRunDetail.status)) {
@@ -148,7 +171,7 @@ export default function App() {
       setSelectedRunId(created.id);
       setActiveRunDetail(created);
       const listResp = await fetchRuns();
-      setRuns(listResp.runs || []);
+      syncRunsList(listResp.runs || []);
     } catch (err) {
       setBannerError(err.message || "Could not start the task.");
     } finally {
@@ -162,11 +185,11 @@ export default function App() {
     setActionBusy(true);
     try {
       const updated = await stopRun(stopTarget);
-      if (selectedRunId === stopTarget) {
+      if (selectedRunIdRef.current === stopTarget) {
         setActiveRunDetail(updated);
       }
       const listResp = await fetchRuns();
-      setRuns(listResp.runs || []);
+      syncRunsList(listResp.runs || []);
     } catch (err) {
       setBannerError(err.message || "Could not stop the active task.");
     } finally {
@@ -204,8 +227,8 @@ export default function App() {
     try {
       await renameRun(runId, title);
       const listResp = await fetchRuns();
-      setRuns(listResp.runs || []);
-      if (selectedRunId === runId) {
+      syncRunsList(listResp.runs || []);
+      if (selectedRunIdRef.current === runId) {
         await loadRunDetail(runId);
       }
     } catch (err) {
@@ -214,16 +237,34 @@ export default function App() {
   };
 
   const handleDeleteRun = async (runId) => {
+    if (!runId || deletingRunIds.includes(runId)) return;
+    setBannerError("");
+    deletedIdsRef.current.add(runId);
+    setDeletingRunIds((prev) => (prev.includes(runId) ? prev : [...prev, runId]));
+    if (selectedRunIdRef.current === runId) {
+      setSelectedRunId(null);
+      setActiveRunDetail(null);
+    }
     try {
       await deleteRun(runId);
-      if (selectedRunId === runId) {
-        setSelectedRunId(null);
-        setActiveRunDetail(null);
-      }
+      setRuns((prev) => prev.filter((r) => r.id !== runId));
       const listResp = await fetchRuns();
-      setRuns(listResp.runs || []);
+      syncRunsList(listResp.runs || []);
     } catch (err) {
+      if (err && err.status === 404) {
+        setRuns((prev) => prev.filter((r) => r.id !== runId));
+        return;
+      }
+      deletedIdsRef.current.delete(runId);
       setBannerError(err.message || "Failed to delete run.");
+      try {
+        const listResp = await fetchRuns();
+        syncRunsList(listResp.runs || []);
+      } catch {
+        // Keep primary delete error banner
+      }
+    } finally {
+      setDeletingRunIds((prev) => prev.filter((id) => id !== runId));
     }
   };
 
@@ -246,7 +287,7 @@ export default function App() {
       <Sidebar
         runs={runs}
         activeRunId={selectedRunId}
-        hasActiveTask={hasActiveTask}
+        deletingRunIds={deletingRunIds}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onNewTask={() => {
