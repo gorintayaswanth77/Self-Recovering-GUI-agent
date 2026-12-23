@@ -211,9 +211,31 @@ def terminate_process_tree(proc: subprocess.Popen | None, name: str) -> None:
         pass
 
 
+def resolve_python_executable(
+    project_root: Path = PROJECT_ROOT,
+    current_exe: str | None = None,
+) -> str:
+    """Prefer the project's .venv Python so `python run_ui.py` works even with an unactivated or global Python."""
+    exe = current_exe or sys.executable
+    venv_dir = (project_root / ".venv").resolve()
+    venv_python = (
+        venv_dir / "Scripts" / "python.exe"
+        if os.name == "nt"
+        else venv_dir / "bin" / "python"
+    )
+    if venv_python.is_file():
+        try:
+            exe_path = Path(exe).resolve()
+            if venv_dir not in exe_path.parents:
+                return str(venv_python)
+        except Exception:
+            return str(venv_python)
+    return exe
+
+
 def build_commands(python_exe: str | None = None) -> tuple[list[str], list[str]]:
     """Return (backend_cmd, frontend_cmd) preserving existing manual launch commands."""
-    py = python_exe or sys.executable
+    py = python_exe or resolve_python_executable()
     backend_cmd = [py, "-m", "app.interfaces.server"]
     frontend_cmd = [resolve_npm_command(), "run", "dev"]
     return backend_cmd, frontend_cmd

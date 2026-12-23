@@ -32,6 +32,25 @@ class TestRunUiLauncher(unittest.TestCase):
         self.assertEqual(backend_cmd, ["custom_python", "-m", "app.interfaces.server"])
         self.assertEqual(frontend_cmd[1:], ["run", "dev"])
 
+    def test_resolve_python_executable_prefers_local_venv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            venv_py = (
+                root / ".venv" / "Scripts" / "python.exe"
+                if os.name == "nt"
+                else root / ".venv" / "bin" / "python"
+            )
+            venv_py.parent.mkdir(parents=True)
+            venv_py.write_text("", encoding="utf-8")
+
+            global_py = str(root / "global" / "python.exe")
+            resolved = run_ui.resolve_python_executable(project_root=root, current_exe=global_py)
+            self.assertEqual(Path(resolved).resolve(), venv_py.resolve())
+
+            # Keep current interpreter if already inside .venv
+            already_venv = run_ui.resolve_python_executable(project_root=root, current_exe=str(venv_py))
+            self.assertEqual(already_venv, str(venv_py))
+
     def test_single_instance_lock_blocks_duplicate(self):
         with tempfile.TemporaryDirectory() as tmp:
             lock_path = Path(tmp) / "launcher.lock"
